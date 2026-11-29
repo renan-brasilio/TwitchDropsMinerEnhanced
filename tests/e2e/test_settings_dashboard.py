@@ -287,7 +287,7 @@ class NativeBridgeTests(DashboardTestCase):
         page = self.open_with_bridge(mode="local")
         self.choose_remote(f"  {self.SERVER}  ")
         self.save()
-        self.assertEqual(self.posted(1), [{"connection": {"mode": "remote", "serverURL": self.SERVER}}])
+        self.assertEqual(self.posted(1), [{"connection": {"mode": "remote", "serverURL": self.SERVER, "directURL": ""}}])
         expect(page.get_by_role("button", name="Save & reconnect")).to_be_disabled()
         expect(page.locator("#connectionStatus")).to_have_text("Reconnecting...")
 
@@ -296,7 +296,7 @@ class NativeBridgeTests(DashboardTestCase):
         self.choose_remote(self.SERVER, api_key="  e2e-typed-key  ")
         self.save()
         self.assertEqual(self.posted(1), [{"connection": {
-            "mode": "remote", "serverURL": self.SERVER, "apiKey": "e2e-typed-key"}}])
+            "mode": "remote", "serverURL": self.SERVER, "directURL": "", "apiKey": "e2e-typed-key"}}])
 
     def test_remove_saved_api_key_posts_empty_key_and_saved_key_is_never_rendered(self):
         secret = "e2e-native-stored-secret"
@@ -308,7 +308,27 @@ class NativeBridgeTests(DashboardTestCase):
         page.get_by_label("Remove saved API key").check()
         self.save()
         self.assertEqual(self.posted(1), [{"connection": {
-            "mode": "remote", "serverURL": self.SERVER, "apiKey": ""}}])
+            "mode": "remote", "serverURL": self.SERVER, "directURL": "", "apiKey": ""}}])
+
+    def test_direct_url_is_shown_with_its_route_and_saved_trimmed(self):
+        direct = "http://100.64.0.9:23432"
+        page = self.open_with_bridge(mode="remote", server_url=self.SERVER, direct_url=direct, using_direct=True)
+        field = page.get_by_label("Direct URL (optional):")
+        expect(field).to_have_value(direct)
+        expect(page.locator("#connectionRoute")).to_have_text("Connected through the direct URL.")
+        field.fill("  http://motoz2.example.ts.net:23432  ")
+        self.save()
+        self.assertEqual(self.posted(1), [{"connection": {
+            "mode": "remote", "serverURL": self.SERVER, "directURL": "http://motoz2.example.ts.net:23432"}}])
+
+    def test_invalid_direct_url_shows_error_and_posts_nothing(self):
+        page = self.open_with_bridge(mode="local")
+        self.choose_remote(self.SERVER)
+        page.get_by_label("Direct URL (optional):").fill("ftp://100.64.0.9")
+        self.save()
+        expect(page.locator("#connectionStatus")).to_have_text(
+            "Enter a direct URL starting with http:// or https://, or leave it empty.")
+        self.assertEqual(self.posted(), [])
 
     def test_native_error_reply_reenables_save_shows_message_and_clears_key(self):
         error = "Could not reach the miner at that address."

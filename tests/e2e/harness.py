@@ -548,6 +548,7 @@ _NATIVE_BRIDGE_JS = """
 
 def native_bridge_script(*, keep_running: bool = True, menu_bar_style: str = "iconOnly",
                          mode: str = "local", server_url: str = "", api_key: str = "",
+                         direct_url: str = "", using_direct: bool = False,
                          auto_reply: bool = True, connection_error: str | None = None,
                          app_version: str = "1.0.0", auto_check_updates: bool = True,
                          check_result: dict | None = None) -> str:
@@ -559,7 +560,8 @@ def native_bridge_script(*, keep_running: bool = True, menu_bar_style: str = "ic
         "state": {
             "keepRunningOnClose": keep_running,
             "menuBarStyle": menu_bar_style,
-            "connection": {"mode": mode, "serverURL": server_url, "hasApiKey": bool(api_key)},
+            "connection": {"mode": mode, "serverURL": server_url, "hasApiKey": bool(api_key),
+                           "directURL": direct_url, "usingDirect": using_direct},
             "app": {"version": app_version, "autoCheckUpdates": auto_check_updates, "update": {"state": "idle"}},
         },
     }
