@@ -167,3 +167,65 @@ struct MinerOriginTests {
         #expect(!localMiner.isMinerOrigin(nil))
     }
 }
+
+@Suite("Direct route")
+struct DirectRouteTests {
+    private let miner = ConnectionSettings(isRemote: true, serverURL: "https://drops.example.com", apiKey: "k",
+                                           directURL: "http://100.64.0.9:23432/")
+
+    @Test("The server URL is used until the direct route is confirmed")
+    func serverUntilConfirmed() {
+        #expect(miner.effectiveURL.absoluteString == "https://drops.example.com")
+        #expect(miner.directProbeURL?.absoluteString == "http://100.64.0.9:23432/api/status")
+        #expect(miner.windowModeText == "Remote [drops.example.com]")
+    }
+
+    @Test("A confirmed direct route drives every miner URL")
+    func directDrivesURLs() {
+        var direct = miner
+        direct.usingDirect = true
+        #expect(direct.effectiveURL.absoluteString == "http://100.64.0.9:23432")
+        #expect(direct.apiURL("/api/status")?.absoluteString == "http://100.64.0.9:23432/api/status")
+        #expect(direct.dashboardURL.absoluteString == "http://100.64.0.9:23432?key=k")
+        #expect(direct.webSocketURL?.absoluteString == "ws://100.64.0.9:23432/ws?key=k")
+        #expect(direct.isMinerOrigin(URL(string: "http://100.64.0.9:23432/?key=k")))
+        #expect(!direct.isMinerOrigin(URL(string: "https://drops.example.com")))
+        #expect(direct.windowModeText == "Direct [100.64.0.9]")
+    }
+
+    @Test("Local mode and an empty or invalid direct URL never use a direct route",
+          arguments: ["", "   ", "not a url", "ftp://100.64.0.9"])
+    func noDirectRoute(directURL: String) {
+        let settings = ConnectionSettings(isRemote: true, serverURL: "https://drops.example.com", apiKey: nil,
+                                          directURL: directURL, usingDirect: true)
+        #expect(settings.directProbeURL == nil)
+        #expect(settings.effectiveURL.absoluteString == "https://drops.example.com")
+        let local = ConnectionSettings(isRemote: false, serverURL: nil, apiKey: nil, directURL: "http://100.64.0.9:23432", usingDirect: true)
+        #expect(local.directProbeURL == nil)
+        #expect(local.effectiveURL.absoluteString == "http://127.0.0.1:23432")
+    }
+
+    @Test("The Settings page saves, keeps, or clears the direct URL and resets the route")
+    func settingsPage() throws {
+        var current = miner
+        current.usingDirect = true
+        let kept = try current.applying(["mode": "remote", "serverURL": "https://drops.example.com"]).get()
+        #expect(kept.directURL == "http://100.64.0.9:23432")
+        #expect(!kept.usingDirect)
+        let changed = try current.applying(["mode": "remote", "serverURL": "https://drops.example.com", "directURL": " http://motoz2.example.ts.net:23432/ "]).get()
+        #expect(changed.directURL == "http://motoz2.example.ts.net:23432")
+        let cleared = try current.applying(["mode": "remote", "serverURL": "https://drops.example.com", "directURL": ""]).get()
+        #expect(cleared.directURL.isEmpty)
+        #expect(throws: ConnectionSettingsError.invalidDirectURL) {
+            try current.applying(["mode": "remote", "serverURL": "https://drops.example.com", "directURL": "ftp://x"]).get()
+        }
+    }
+
+    @Test("The dialog keeps a valid direct URL and drops an invalid one")
+    func dialog() {
+        #expect(ConnectionSettings.fromConnectionDialog(remote: true, serverURL: "https://d.example.com", apiKey: "",
+                                                        directURL: " http://100.64.0.9:23432 ").directURL == "http://100.64.0.9:23432")
+        #expect(ConnectionSettings.fromConnectionDialog(remote: true, serverURL: "https://d.example.com", apiKey: "",
+                                                        directURL: "nope").directURL.isEmpty)
+    }
+}

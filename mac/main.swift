@@ -33,7 +33,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
             return ConnectionSettings(
                 isRemote: defaults.bool(forKey: "isRemote"),
                 serverURL: defaults.string(forKey: "serverURL"),
-                apiKey: defaults.string(forKey: "apiKey")
+                apiKey: defaults.string(forKey: "apiKey"),
+                directURL: defaults.string(forKey: "directURL"),
+                usingDirect: routeDirect
             )
         }
         set {
@@ -41,8 +43,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
             defaults.set(newValue.isRemote, forKey: "isRemote")
             defaults.set(newValue.serverURL, forKey: "serverURL")
             defaults.set(newValue.apiKey, forKey: "apiKey")
+            defaults.set(newValue.directURL, forKey: "directURL")
+            routeDirect = newValue.usingDirect
         }
     }
+
+    // Direct route (e.g. the miner's Tailscale address), tried before the server URL.
+    var routeDirect = false
+    var directFailures = 0
+    var lastDirectProbe = Date.distantPast
+    var routeCheck = 0
+    static let directRetryInterval: TimeInterval = 30
     var isRemote: Bool { connection.isRemote }
     var effectiveURL: URL { connection.effectiveURL }
 
@@ -103,8 +114,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
             checkOrStartLocalBackend()
         }
 
-        // 5. Connect and Load Web View
-        reloadConnection()
+        // 5. Pick the route (direct first) and load the web view
+        resolveRoute(forceReload: true)
 
         // 6. Polling backup timer
         pollTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
@@ -253,7 +264,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
             if !updated.isRemote {
                 checkOrStartLocalBackend()
             }
-            reloadConnection()
+            resolveRoute(forceReload: true)
             updateUI()
         }
     }
@@ -507,6 +518,45 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
     }
 
     // MARK: - Connection & WebSockets
+    /// Uses the direct URL when its `/api/status` answers 200 with the saved key, else the server URL.
+    /// Reloads the dashboard when the route changes, or always with `forceReload`.
+    func resolveRoute(forceReload: Bool = false) {
+        routeCheck += 1
+        let check = routeCheck
+        let connection = self.connection
+        guard let probe = connection.directProbeURL else {
+            let changed = routeDirect
+            routeDirect = false
+            directFailures = 0
+            if changed || forceReload {
+                reloadConnection()
+                updateUI()
+            }
+            return
+        }
+        lastDirectProbe = Date()
+        var request = URLRequest(url: probe)
+        request.timeoutInterval = 2.5
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        if let authorization = connection.authorizationHeader {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
+        URLSession.shared.dataTask(with: request) { [weak self] _, response, error in
+            let reachable = error == nil && (response as? HTTPURLResponse)?.statusCode == 200
+            DispatchQueue.main.async {
+                // A newer check or a settings change supersedes this answer.
+                guard let self, check == self.routeCheck, self.connection.directProbeURL == probe else { return }
+                let changed = self.routeDirect != reachable
+                self.routeDirect = reachable
+                self.directFailures = 0
+                if changed || forceReload {
+                    self.reloadConnection()
+                    self.updateUI()
+                }
+            }
+        }.resume()
+    }
+
     func reloadConnection() {
         let connection = self.connection
         var request = URLRequest(url: connection.dashboardURL)
@@ -565,14 +615,34 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
         let connection = self.connection
         guard let url = connection.apiURL("/api/status") else { return }
         var req = URLRequest(url: url)
+        req.timeoutInterval = 5 // a dead direct route must fail fast so the fallback kicks in
         if let authorization = connection.authorizationHeader {
             req.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
+        // On the fallback route, check now and then whether the direct route is back.
+        if !routeDirect, connection.directProbeURL != nil,
+           Date().timeIntervalSince(lastDirectProbe) >= Self.directRetryInterval {
+            resolveRoute()
         }
         URLSession.shared.dataTask(with: req) { [weak self] data, _, error in
             guard let data = data, error == nil,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 DispatchQueue.main.async {
-                    guard let self, self.status.minerState != "OFFLINE" else { return }
+                    guard let self else { return }
+                    // Two failed polls on the direct route: fall back to the server URL.
+                    if self.routeDirect, self.connection.effectiveURL == connection.effectiveURL {
+                        self.directFailures += 1
+                        if self.directFailures >= 2 {
+                            self.routeCheck += 1 // drop any probe still in flight
+                            self.routeDirect = false
+                            self.directFailures = 0
+                            self.lastDirectProbe = Date()
+                            self.reloadConnection()
+                            self.updateUI()
+                            return
+                        }
+                    }
+                    guard self.status.minerState != "OFFLINE" else { return }
                     self.status.minerState = "OFFLINE"
                     self.status.statusText = "Backend not reachable"
                     self.updateUI()
@@ -580,6 +650,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
                 return
             }
             DispatchQueue.main.async {
+                self?.directFailures = 0
                 self?.parseStateJSON(json)
                 if !(self?.hasLoadedDashboard ?? false) {
                     self?.hasLoadedDashboard = true
@@ -760,28 +831,38 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
         alert.informativeText = "Configure whether this app connects to a local miner or a remote VPS Docker container:"
         alert.alertStyle = .informational
 
-        let container = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 210))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 420, height: 250))
 
         // Mode Segmented Control
         let modeLabel = NSTextField(labelWithString: "Connection Mode:")
-        modeLabel.frame = NSRect(x: 0, y: 175, width: 140, height: 20)
+        modeLabel.frame = NSRect(x: 0, y: 215, width: 140, height: 20)
         modeLabel.font = NSFont.boldSystemFont(ofSize: 12)
         container.addSubview(modeLabel)
 
         let modeSegment = NSSegmentedControl(labels: ["Local Daemon", "Remote VPS / Docker"], trackingMode: .selectOne, target: nil, action: nil)
-        modeSegment.frame = NSRect(x: 140, y: 173, width: 270, height: 24)
+        modeSegment.frame = NSRect(x: 140, y: 213, width: 270, height: 24)
         modeSegment.selectedSegment = isRemote ? 1 : 0
         container.addSubview(modeSegment)
 
         // Remote URL
         let urlLabel = NSTextField(labelWithString: "Server URL:")
-        urlLabel.frame = NSRect(x: 0, y: 135, width: 140, height: 20)
+        urlLabel.frame = NSRect(x: 0, y: 175, width: 140, height: 20)
         container.addSubview(urlLabel)
 
-        let urlInput = NSTextField(frame: NSRect(x: 140, y: 132, width: 270, height: 24))
+        let urlInput = NSTextField(frame: NSRect(x: 140, y: 172, width: 270, height: 24))
         urlInput.stringValue = connection.serverURL
         urlInput.placeholderString = "http://100.77.235.18:23432 or https://..."
         container.addSubview(urlInput)
+
+        // Direct URL, tried before the server URL
+        let directLabel = NSTextField(labelWithString: "Direct URL (Optional):")
+        directLabel.frame = NSRect(x: 0, y: 135, width: 140, height: 20)
+        container.addSubview(directLabel)
+
+        let directInput = NSTextField(frame: NSRect(x: 140, y: 132, width: 270, height: 24))
+        directInput.stringValue = connection.directURL
+        directInput.placeholderString = "Tried first, e.g. http://100.x.y.z:23432"
+        container.addSubview(directInput)
 
         // API Key
         let keyLabel = NSTextField(labelWithString: "API Key (Optional):")
@@ -805,7 +886,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
         displayPopup.selectItem(withTitle: menuBarStyle.title)
         container.addSubview(displayPopup)
 
-        let hint = NSTextField(labelWithString: "Local uses http://127.0.0.1:23432. Remote connects to your Docker container.")
+        let hint = NSTextField(wrappingLabelWithString: "Local uses http://127.0.0.1:23432. Remote uses the direct URL when it answers, else the server URL.")
         hint.frame = NSRect(x: 0, y: 8, width: 420, height: 32)
         hint.font = NSFont.systemFont(ofSize: 11)
         hint.textColor = NSColor.secondaryLabelColor
@@ -819,7 +900,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
             connection = ConnectionSettings.fromConnectionDialog(
                 remote: modeSegment.selectedSegment == 1,
                 serverURL: urlInput.stringValue,
-                apiKey: keyInput.stringValue
+                apiKey: keyInput.stringValue,
+                directURL: directInput.stringValue
             )
 
             if let selectedItem = displayPopup.selectedItem,
@@ -827,8 +909,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
                 self.menuBarStyle = chosenStyle
             }
 
-            print("Updated settings: isRemote=\(isRemote), url=\(connection.serverURL), style=\(menuBarStyle)")
-            reloadConnection()
+            print("Updated settings: isRemote=\(isRemote), url=\(connection.serverURL), direct=\(connection.directURL), style=\(menuBarStyle)")
+            resolveRoute(forceReload: true)
             updateUI()
         }
     }

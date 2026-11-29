@@ -89,7 +89,7 @@ struct NativeSettingsPayloadTests {
         #expect(!script.contains("s3cr3t-key-value"))
         let connection = try #require(payload["connection"] as? [String: Any])
         #expect(connection["hasApiKey"] as? Bool == true)
-        #expect(Set(connection.keys) == ["mode", "serverURL", "hasApiKey"])
+        #expect(Set(connection.keys) == ["mode", "serverURL", "hasApiKey", "directURL", "usingDirect"])
     }
 
     @Test("Remote mode publishes the miner URL; local mode publishes no URL")
@@ -103,6 +103,16 @@ struct NativeSettingsPayloadTests {
         #expect(localPayload["mode"] as? String == "local")
         #expect(localPayload["serverURL"] as? String == "")
         #expect(localPayload["hasApiKey"] as? Bool == false)
+    }
+
+    @Test("The payload shows the saved server URL and direct URL, and which route is in use")
+    func directRoutePayload() throws {
+        let direct = ConnectionSettings(isRemote: true, serverURL: "https://drops.example.com", apiKey: "k",
+                                        directURL: "http://100.64.0.9:23432", usingDirect: true)
+        let payload = try #require(NativeSettingsPayload.make(keepRunningOnClose: true, menuBarStyle: .iconOnly, connection: direct, app: app)["connection"] as? [String: Any])
+        #expect(payload["serverURL"] as? String == "https://drops.example.com")
+        #expect(payload["directURL"] as? String == "http://100.64.0.9:23432")
+        #expect(payload["usingDirect"] as? Bool == true)
     }
 
     @Test("The script publishes the payload as window.nativeSettings and a native-settings event")

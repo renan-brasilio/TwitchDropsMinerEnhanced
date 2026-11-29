@@ -47,8 +47,10 @@ enum NativeSettingsPayload {
             "menuBarStyle": menuBarStyle.rawValue,
             "connection": [
                 "mode": connection.isRemote ? "remote" : "local",
-                "serverURL": connection.isRemote ? connection.effectiveURL.absoluteString : "",
-                "hasApiKey": !connection.apiKey.isEmpty
+                "serverURL": connection.isRemote ? connection.serverBaseURL.absoluteString : "",
+                "hasApiKey": !connection.apiKey.isEmpty,
+                "directURL": connection.isRemote ? connection.directURL : "",
+                "usingDirect": connection.isRemote && connection.usingDirect && connection.directBaseURL != nil
             ] as [String: Any],
             "app": [
                 "version": app.version,

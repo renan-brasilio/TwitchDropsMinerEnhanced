@@ -59,6 +59,22 @@ cat << 'EOF' > "$APP_BUNDLE/Contents/Info.plist"
     <true/>
     <key>NSSupportsAutomaticTermination</key>
     <false/>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <!-- Plain http to the miner over a LAN/IP or a Tailscale name (WireGuard already encrypts it) -->
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+        <key>NSExceptionDomains</key>
+        <dict>
+            <key>ts.net</key>
+            <dict>
+                <key>NSIncludesSubdomains</key>
+                <true/>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+            </dict>
+        </dict>
+    </dict>
 </dict>
 </plist>
 EOF

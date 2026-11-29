@@ -1134,6 +1134,11 @@
               <input type="url" class="form-input" id="connectionServerURL" placeholder="https://miner.example.com or http://vps-ip:23432" autocomplete="off" spellcheck="false" autocapitalize="none">
             </div>
             <div class="form-group">
+              <label class="form-label" for="connectionDirectURL">Direct URL (optional):</label>
+              <input type="url" class="form-input" id="connectionDirectURL" placeholder="http://100.x.y.z:23432" autocomplete="off" spellcheck="false" autocapitalize="none">
+              <div class="form-help">Tried first, for example the miner's Tailscale address. When it doesn't answer, the app uses the server URL and switches back once it does. <span id="connectionRoute"></span></div>
+            </div>
+            <div class="form-group">
               <label class="form-label" for="connectionApiKey">API key (optional):</label>
               <input type="password" class="form-input" id="connectionApiKey" autocomplete="off" spellcheck="false" autocapitalize="none">
               <label id="clearApiKeyOption" style="display: flex; align-items: center; gap: 6px; margin-top: 8px; cursor: pointer;">
@@ -1505,6 +1510,10 @@
       connectionRendered = true;
       document.querySelector(`input[name="connectionMode"][value="${connection.mode}"]`).checked = true;
       document.getElementById('connectionServerURL').value = connection.serverURL || '';
+      document.getElementById('connectionDirectURL').value = connection.directURL || '';
+      document.getElementById('connectionRoute').textContent = connection.directURL
+        ? (connection.usingDirect ? 'Connected through the direct URL.' : 'Connected through the server URL.')
+        : '';
       document.getElementById('connectionApiKey').value = '';
       document.getElementById('connectionApiKey').placeholder = connection.hasApiKey ? 'Saved — leave blank to keep it' : 'Leave empty if the server has no API_KEY';
       document.getElementById('clearApiKey').checked = false;
@@ -1533,6 +1542,16 @@
           return;
         }
         connection.serverURL = serverURL;
+        const directURL = document.getElementById('connectionDirectURL').value.trim();
+        if (directURL) {
+          let direct = null;
+          try { direct = new URL(directURL); } catch (err) {}
+          if (!direct || !['http:', 'https:'].includes(direct.protocol)) {
+            status.textContent = 'Enter a direct URL starting with http:// or https://, or leave it empty.';
+            return;
+          }
+        }
+        connection.directURL = directURL;
         const apiKey = document.getElementById('connectionApiKey').value.trim();
         if (apiKey) connection.apiKey = apiKey;
         else if (document.getElementById('clearApiKey').checked) connection.apiKey = '';

@@ -2,27 +2,59 @@ import Foundation
 
 /// Where the app finds its miner: the local daemon or a remote server, plus the optional API key.
 /// `serverURL` is the raw stored value; `effectiveURL` is what the app actually talks to.
+/// A remote miner may also have a `directURL` (for example its Tailscale address) that the app tries
+/// first; `usingDirect` records whether the last reachability check picked it. It is not saved.
 struct ConnectionSettings: Equatable {
     static let localServerURL = "http://127.0.0.1:23432"
 
     var isRemote: Bool
     var serverURL: String
     var apiKey: String
+    var directURL: String
+    var usingDirect: Bool
 
-    init(isRemote: Bool, serverURL: String?, apiKey: String?) {
+    init(isRemote: Bool, serverURL: String?, apiKey: String?, directURL: String? = nil, usingDirect: Bool = false) {
         self.isRemote = isRemote
         let stored = serverURL ?? ""
         self.serverURL = stored.isEmpty ? ConnectionSettings.localServerURL : stored
         self.apiKey = apiKey ?? ""
+        var direct = (directURL ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        while direct.hasSuffix("/") { direct.removeLast() }
+        self.directURL = direct
+        self.usingDirect = usingDirect
     }
 
-    var effectiveURL: URL {
+    /// The saved server URL, ignoring any direct route.
+    var serverBaseURL: URL {
         let fallback = URL(string: ConnectionSettings.localServerURL)!
         let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
             return URL(string: trimmed) ?? fallback
         }
         return URL(string: "http://\(trimmed)") ?? fallback
+    }
+
+    /// The direct route to try first, when a remote miner has a valid one saved.
+    var directBaseURL: URL? {
+        guard isRemote else { return nil }
+        return Self.validHTTPURL(directURL)
+    }
+
+    /// `/api/status` on the direct route, used to check whether it answers.
+    var directProbeURL: URL? {
+        directBaseURL.flatMap { URL(string: "\($0.absoluteString)/api/status") }
+    }
+
+    var effectiveURL: URL {
+        if usingDirect, let direct = directBaseURL { return direct }
+        return serverBaseURL
+    }
+
+    private static func validHTTPURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let parsed = URL(string: trimmed), ["http", "https"].contains(parsed.scheme ?? ""),
+              let host = parsed.host, !host.isEmpty else { return nil }
+        return parsed
     }
 
     /// `Authorization` header value for REST requests, when a key is saved.
@@ -74,29 +106,41 @@ struct ConnectionSettings: Equatable {
 
     /// Short connection label used in the window title.
     var windowModeText: String {
-        isRemote ? "Remote [\(effectiveURL.host ?? "VPS")]" : "Local"
+        guard isRemote else { return "Local" }
+        let route = (usingDirect && directBaseURL != nil) ? "Direct" : "Remote"
+        return "\(route) [\(effectiveURL.host ?? "VPS")]"
     }
 
     /// Applies a `connection` request from the dashboard's Settings page.
     /// Local always targets the local daemon. Remote needs an http(s) URL with a host.
     /// An absent `apiKey` keeps the saved key; a string (even empty) replaces it.
+    /// An absent `directURL` keeps the saved one; an empty string removes it.
     func applying(_ request: [String: Any]) -> Result<ConnectionSettings, ConnectionSettingsError> {
         guard let mode = request["mode"] as? String, mode == "local" || mode == "remote" else {
             return .failure(.invalidMode)
         }
         let remote = mode == "remote"
         var newURL = ConnectionSettings.localServerURL
+        var newDirect = directURL
         if remote {
             let raw = (request["serverURL"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let parsed = URL(string: raw), ["http", "https"].contains(parsed.scheme ?? ""),
-                  let host = parsed.host, !host.isEmpty else {
+            guard Self.validHTTPURL(raw) != nil else {
                 return .failure(.invalidServerURL)
             }
             newURL = raw
+            if let direct = request["directURL"] as? String {
+                let trimmed = direct.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard trimmed.isEmpty || Self.validHTTPURL(trimmed) != nil else {
+                    return .failure(.invalidDirectURL)
+                }
+                newDirect = ConnectionSettings(isRemote: true, serverURL: nil, apiKey: nil, directURL: trimmed).directURL
+            }
         }
         var updated = self
         updated.isRemote = remote
         updated.serverURL = newURL
+        updated.directURL = newDirect
+        updated.usingDirect = false // re-checked after every change
         if let key = request["apiKey"] as? String {
             updated.apiKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -104,13 +148,16 @@ struct ConnectionSettings: Equatable {
     }
 
     /// Values saved by the native "Connection Settings…" dialog (fields are submitted as shown).
-    static func fromConnectionDialog(remote: Bool, serverURL: String, apiKey: String) -> ConnectionSettings {
+    /// An invalid direct URL is dropped rather than saved.
+    static func fromConnectionDialog(remote: Bool, serverURL: String, apiKey: String, directURL: String = "") -> ConnectionSettings {
         let url = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let direct = validHTTPURL(directURL) != nil ? directURL : ""
         // Local always means this Mac's daemon, whatever is left in the URL field.
         return ConnectionSettings(
             isRemote: remote,
             serverURL: remote ? (url.isEmpty ? "http://vps:23432" : url) : localServerURL,
-            apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            directURL: direct
         )
     }
 }
@@ -118,12 +165,14 @@ struct ConnectionSettings: Equatable {
 enum ConnectionSettingsError: Error, Equatable {
     case invalidMode
     case invalidServerURL
+    case invalidDirectURL
 
     /// Shown on the dashboard's Settings page.
     var message: String {
         switch self {
         case .invalidMode: return "Choose a local or remote miner."
         case .invalidServerURL: return "Enter a server URL starting with http:// or https://."
+        case .invalidDirectURL: return "Enter a direct URL starting with http:// or https://, or leave it empty."
         }
     }
 }
