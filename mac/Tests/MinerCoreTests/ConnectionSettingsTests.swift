@@ -229,3 +229,44 @@ struct DirectRouteTests {
                                                         directURL: "nope").directURL.isEmpty)
     }
 }
+
+@Suite("Local fallback")
+struct LocalFallbackTests {
+    private let remote = ConnectionSettings(isRemote: true, serverURL: "https://drops.example.com", apiKey: "k",
+                                            directURL: "http://100.64.0.9:23432")
+
+    @Test("Switching to local keeps the remote server, key and direct URL")
+    func localKeepsRemote() throws {
+        for local in [try remote.applying(["mode": "local"]).get(), try #require(remote.switching(toRemote: false))] {
+            #expect(local.effectiveURL.absoluteString == "http://127.0.0.1:23432")
+            #expect(local.windowModeText == "Local")
+            #expect(local.savedRemoteURL?.absoluteString == "https://drops.example.com")
+            #expect(local.apiKey == "k")
+            #expect(local.directURL == "http://100.64.0.9:23432")
+            #expect(local.directBaseURL == nil)
+        }
+    }
+
+    @Test("Switching back to remote restores the saved server")
+    func backToRemote() throws {
+        let local = try #require(remote.switching(toRemote: false))
+        let back = try #require(local.switching(toRemote: true))
+        #expect(back.effectiveURL.absoluteString == "https://drops.example.com")
+        #expect(back.directBaseURL?.absoluteString == "http://100.64.0.9:23432")
+        #expect(!back.usingDirect)
+    }
+
+    @Test("There is no remote to switch to without a saved server URL")
+    func noSavedRemote() {
+        let fresh = ConnectionSettings(isRemote: false, serverURL: nil, apiKey: nil)
+        #expect(fresh.savedRemoteURL == nil)
+        #expect(fresh.switching(toRemote: true) == nil)
+    }
+
+    @Test("The dialog keeps the typed server URL when saving local mode")
+    func dialogKeepsURL() {
+        let saved = ConnectionSettings.fromConnectionDialog(remote: false, serverURL: " https://drops.example.com ", apiKey: "")
+        #expect(saved.effectiveURL.absoluteString == "http://127.0.0.1:23432")
+        #expect(saved.savedRemoteURL?.absoluteString == "https://drops.example.com")
+    }
+}

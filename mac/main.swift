@@ -236,6 +236,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
         case .openConnectionSettings:
             // Recovery path from the offline page, which has no dashboard to configure.
             showConnectionSettings()
+        case .switchMode(let remote):
+            // Fallback from the offline page: try the other miner, keeping every saved value.
+            guard let updated = connection.switching(toRemote: remote) else { return }
+            connection = updated
+            if !remote { checkOrStartLocalBackend() }
+            resolveRoute(forceReload: true)
+            updateUI()
         case .connection(let request):
             applyConnection(request)
         case .preferences(let keepRunning, let style, let autoCheck):
@@ -291,6 +298,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
 
     func showRetryHTML() {
         let modeStr = isRemote ? "Remote Server (\(effectiveURL.absoluteString))" : "Local Daemon (\(effectiveURL.absoluteString))"
+        // Offer the other miner as a fallback: local from remote, or the saved remote server from local.
+        var fallback = ""
+        if isRemote {
+            fallback = #"<button class="btn secondary" onclick="window.webkit.messageHandlers.settings.postMessage({useMode: 'local'})">Use Local Miner</button>"#
+        } else if let remote = connection.savedRemoteURL?.host {
+            let host = remote.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            fallback = #"<button class="btn secondary" onclick="window.webkit.messageHandlers.settings.postMessage({useMode: 'remote'})">Use Remote Server ("# + host + ")</button>"
+        }
+        let fallbackRow = fallback.isEmpty ? "" : "<div class=\"row\">\(fallback)</div>"
         let errorHTML = """
         <!DOCTYPE html><html><head><meta charset="utf-8">
         <style>
@@ -300,6 +316,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
         p { color: #adadb8; font-size: 13px; line-height: 1.5; margin-bottom: 20px; }
         .btn { background: #9146ff; color: #fff; border: 1px solid #9146ff; border-radius: 6px; padding: 8px 16px; font-weight: 500; font-size: 13px; cursor: pointer; }
         .btn:hover { background: #772ce8; }
+        .btn.secondary { background: transparent; color: #bf94ff; }
+        .btn.secondary:hover { background: #1f1f23; }
+        .row { margin-top: 12px; }
         code { background: #1f1f23; padding: 2px 5px; border-radius: 4px; color: #efeff1; font-family: monospace; font-size: 12px; }
         </style></head><body>
         <div class="card">
@@ -307,6 +326,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
         <p>Target: <code>\(modeStr)</code><br>The service is starting. This view will refresh automatically once connected.</p>
         <button class="btn" onclick="location.reload()">Retry Connection</button>
         <button class="btn" onclick="window.webkit.messageHandlers.settings.postMessage({openConnectionSettings: true})">Connection Settings…</button>
+        \(fallbackRow)
         </div>
         <script>setTimeout(function(){ location.reload(); }, 2000);</script>
         </body></html>
@@ -910,6 +930,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
             }
 
             print("Updated settings: isRemote=\(isRemote), url=\(connection.serverURL), direct=\(connection.directURL), style=\(menuBarStyle)")
+            if !isRemote { checkOrStartLocalBackend() }
             resolveRoute(forceReload: true)
             updateUI()
         }
