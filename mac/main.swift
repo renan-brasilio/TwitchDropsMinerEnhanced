@@ -347,7 +347,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
             let host = (connection.savedRemoteURL ?? connection.serverBaseURL).host
                 ?? "remote"
             let safe = host.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            fallback = #"<button class="btn secondary" onclick="window.webkit.messageHandlers.settings.postMessage({useMode: 'remote'})">Use Remote Server ("# + safe + ")</button>"#
+            // Use ##"..."## so a literal (" in the label cannot close a #"..."# raw string.
+            fallback = ##"<button class="btn secondary" onclick="window.webkit.messageHandlers.settings.postMessage({useMode: 'remote'})">Use Remote Server ("## + safe + ##")</button>"##
         }
         let fallbackRow = fallback.isEmpty ? "" : "<div class=\"row\">\(fallback)</div>"
         let detail = autoLocalFallback
