@@ -122,10 +122,32 @@ struct ConnectionSettings: Equatable {
     }
 
     /// Short connection label used in the window title.
+    /// Pass `localFallback: true` when remote settings are kept but the app temporarily uses the local daemon.
     var windowModeText: String {
+        windowModeText(localFallback: false)
+    }
+
+    func windowModeText(localFallback: Bool) -> String {
+        if localFallback {
+            return "Local [fallback]"
+        }
         guard isRemote else { return "Local" }
         let route = (usingDirect && directBaseURL != nil) ? "Direct" : "Remote"
         return "\(route) [\(effectiveURL.host ?? "VPS")]"
+    }
+
+    /// Probe URL for the saved remote server (or its direct route), used while on local fallback.
+    var remoteRecoveryProbeURL: URL? {
+        let remote: ConnectionSettings
+        if isRemote {
+            remote = self
+        } else if let switched = switching(toRemote: true) {
+            remote = switched
+        } else {
+            return nil
+        }
+        return remote.directProbeURL
+            ?? URL(string: "\(remote.serverBaseURL.absoluteString)/api/status")
     }
 
     /// Applies a `connection` request from the dashboard's Settings page.

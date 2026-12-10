@@ -269,4 +269,18 @@ struct LocalFallbackTests {
         #expect(saved.effectiveURL.absoluteString == "http://127.0.0.1:23432")
         #expect(saved.savedRemoteURL?.absoluteString == "https://drops.example.com")
     }
+
+    @Test("Local fallback labels the window and exposes a remote recovery probe")
+    func fallbackLabelAndProbe() throws {
+        let local = try #require(remote.switching(toRemote: false))
+        #expect(local.windowModeText == "Local")
+        #expect(local.windowModeText(localFallback: true) == "Local [fallback]")
+        #expect(remote.windowModeText(localFallback: true) == "Local [fallback]")
+        #expect(remote.remoteRecoveryProbeURL?.absoluteString == "http://100.64.0.9:23432/api/status")
+        #expect(local.remoteRecoveryProbeURL?.absoluteString == "http://100.64.0.9:23432/api/status")
+        let noDirect = ConnectionSettings(isRemote: true, serverURL: "https://drops.example.com", apiKey: "k")
+        #expect(noDirect.remoteRecoveryProbeURL?.absoluteString == "https://drops.example.com/api/status")
+        let fresh = ConnectionSettings(isRemote: false, serverURL: nil, apiKey: nil)
+        #expect(fresh.remoteRecoveryProbeURL == nil)
+    }
 }
