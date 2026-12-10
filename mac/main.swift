@@ -51,11 +51,27 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
     // Direct route (e.g. the miner's Tailscale address), tried before the server URL.
     var routeDirect = false
     var directFailures = 0
+    var remoteFailures = 0
+    /// True when remote settings are still saved but the app temporarily uses the local daemon.
+    var autoLocalFallback = false
     var lastDirectProbe = Date.distantPast
+    var lastRemoteProbe = Date.distantPast
     var routeCheck = 0
     static let directRetryInterval: TimeInterval = 30
+    static let remoteRetryInterval: TimeInterval = 30
+    /// Saved preference from settings. Auto-fallback does not change this.
     var isRemote: Bool { connection.isRemote }
-    var effectiveURL: URL { connection.effectiveURL }
+    /// What the app is talking to right now (local while `autoLocalFallback` is on).
+    var activeConnection: ConnectionSettings {
+        var active = connection
+        if autoLocalFallback, active.isRemote, let local = active.switching(toRemote: false) {
+            active = local
+        } else {
+            active.usingDirect = routeDirect
+        }
+        return active
+    }
+    var effectiveURL: URL { activeConnection.effectiveURL }
 
     var menuBarStyle: MenuBarStyle {
         get {
@@ -230,12 +246,27 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
             isMainFrame: message.frameInfo.isMainFrame,
             body: message.body,
             frameURL: message.frameInfo.request.url,
-            connection: connection
+            connection: activeConnection
         ) else { return }
         switch parsed {
         case .openConnectionSettings:
             // Recovery path from the offline page, which has no dashboard to configure.
             showConnectionSettings()
+        case .switchMode(let remote):
+            // Offline page: temporary local fallback keeps the remote preference; "Use Remote" clears it.
+            if remote {
+                guard connection.savedRemoteURL != nil || connection.isRemote else { return }
+                if !connection.isRemote, let updated = connection.switching(toRemote: true) {
+                    connection = updated
+                }
+                autoLocalFallback = false
+            } else {
+                autoLocalFallback = true
+                checkOrStartLocalBackend()
+            }
+            remoteFailures = 0
+            resolveRoute(forceReload: true)
+            updateUI()
         case .connection(let request):
             applyConnection(request)
         case .preferences(let keepRunning, let style, let autoCheck):
@@ -261,6 +292,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
             publishNativeSettings(error: error.message)
         case .success(let updated):
             connection = updated
+            autoLocalFallback = false
+            remoteFailures = 0
             if !updated.isRemote {
                 checkOrStartLocalBackend()
             }
@@ -290,7 +323,36 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
     }
 
     func showRetryHTML() {
-        let modeStr = isRemote ? "Remote Server (\(effectiveURL.absoluteString))" : "Local Daemon (\(effectiveURL.absoluteString))"
+        // Direct → server URL → local daemon. Match the pollStatus fallback chain.
+        if connection.isRemote, !autoLocalFallback, routeDirect {
+            print("Direct dashboard unreachable; falling back to server URL")
+            routeCheck += 1
+            routeDirect = false
+            directFailures = 0
+            lastDirectProbe = Date()
+            reloadConnection()
+            updateUI()
+            return
+        }
+        if connection.isRemote, !autoLocalFallback {
+            fallBackToLocal(reason: "dashboard unreachable")
+            return
+        }
+        let modeStr = autoLocalFallback
+            ? "Local Daemon (fallback from remote)"
+            : "Local Daemon (\(effectiveURL.absoluteString))"
+        // Local is down: offer going back to the saved remote server.
+        var fallback = ""
+        if autoLocalFallback || connection.savedRemoteURL != nil {
+            let host = (connection.savedRemoteURL ?? connection.serverBaseURL).host
+                ?? "remote"
+            let safe = host.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            fallback = #"<button class="btn secondary" onclick="window.webkit.messageHandlers.settings.postMessage({useMode: 'remote'})">Use Remote Server ("# + safe + ")</button>"#
+        }
+        let fallbackRow = fallback.isEmpty ? "" : "<div class=\"row\">\(fallback)</div>"
+        let detail = autoLocalFallback
+            ? "The remote server is offline. Starting the local miner on this Mac…"
+            : "The service is starting. This view will refresh automatically once connected."
         let errorHTML = """
         <!DOCTYPE html><html><head><meta charset="utf-8">
         <style>
@@ -300,18 +362,35 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
         p { color: #adadb8; font-size: 13px; line-height: 1.5; margin-bottom: 20px; }
         .btn { background: #9146ff; color: #fff; border: 1px solid #9146ff; border-radius: 6px; padding: 8px 16px; font-weight: 500; font-size: 13px; cursor: pointer; }
         .btn:hover { background: #772ce8; }
+        .btn.secondary { background: transparent; color: #bf94ff; }
+        .btn.secondary:hover { background: #1f1f23; }
+        .row { margin-top: 12px; }
         code { background: #1f1f23; padding: 2px 5px; border-radius: 4px; color: #efeff1; font-family: monospace; font-size: 12px; }
         </style></head><body>
         <div class="card">
         <h2>Connecting to Miner Daemon</h2>
-        <p>Target: <code>\(modeStr)</code><br>The service is starting. This view will refresh automatically once connected.</p>
+        <p>Target: <code>\(modeStr)</code><br>\(detail)</p>
         <button class="btn" onclick="location.reload()">Retry Connection</button>
         <button class="btn" onclick="window.webkit.messageHandlers.settings.postMessage({openConnectionSettings: true})">Connection Settings…</button>
+        \(fallbackRow)
         </div>
         <script>setTimeout(function(){ location.reload(); }, 2000);</script>
         </body></html>
         """
         webView.loadHTMLString(errorHTML, baseURL: effectiveURL)
+    }
+
+    /// Talk to the local daemon without changing the saved remote preference.
+    func fallBackToLocal(reason: String) {
+        guard connection.isRemote, !autoLocalFallback else { return }
+        print("Falling back to local miner (\(reason))")
+        autoLocalFallback = true
+        remoteFailures = 0
+        directFailures = 0
+        routeDirect = false
+        checkOrStartLocalBackend()
+        resolveRoute(forceReload: true)
+        updateUI()
     }
 
     func showMainWindow() {
@@ -410,7 +489,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
     func buildMenu() {
         statusItem.menu = StatusMenuBuilder.buildMenu(
             status: status,
-            isRemote: isRemote,
+            isRemote: connection.isRemote && !autoLocalFallback,
             menuBarStyle: menuBarStyle,
             keepRunningOnClose: keepRunningOnClose,
             update: updateState,
@@ -427,7 +506,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
         buildMenu()
 
         // Update main window title with status
-        mainWindow.title = StatusPresentation.windowTitle(status: status, connection: connection)
+        mainWindow.title = StatusPresentation.windowTitle(
+            status: status, connection: activeConnection, localFallback: autoLocalFallback && connection.isRemote)
     }
 
     @objc func changeMenuBarStyle(_ sender: NSMenuItem) {
@@ -455,48 +535,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
     }
 
     func spawnLocalBackend() {
-        let fileManager = FileManager.default
-        let possibleDirs = [
-            Bundle.main.bundleURL.deletingLastPathComponent().path,
-            (Bundle.main.bundleURL.deletingLastPathComponent().path as NSString).appendingPathComponent(".."),
-            "/Users/renanrocha/tmp/TwitchDropsMinerEnhanced",
-            fileManager.currentDirectoryPath
-        ]
-
-        var scriptPath: String? = nil
-        var venvPython: String? = nil
-
-        for dir in possibleDirs {
-            let candidateScript = (dir as NSString).appendingPathComponent("main.py")
-            let candidateVenv = (dir as NSString).appendingPathComponent("venv/bin/python")
-            if fileManager.fileExists(atPath: candidateScript) {
-                scriptPath = candidateScript
-                if fileManager.fileExists(atPath: candidateVenv) {
-                    venvPython = candidateVenv
-                }
-                break
-            }
+        guard let launch = LocalBackend.launch(bundleURL: Bundle.main.bundleURL) else {
+            print("No local miner checkout found (looked next to the app and in known checkouts)")
+            return
         }
-
-        guard let script = scriptPath else { return }
-        let scriptDir = (script as NSString).deletingLastPathComponent
-        let venvCandidates = [
-            (scriptDir as NSString).appendingPathComponent("venv/bin/python"),
-            "/Users/renanrocha/tmp/TwitchDropsMinerEnhanced/venv/bin/python",
-            venvPython ?? ""
-        ]
-        var pythonExec = "/usr/bin/python3"
-        for p in venvCandidates {
-            if !p.isEmpty && fileManager.fileExists(atPath: p) {
-                pythonExec = p
-                break
-            }
-        }
+        if let existing = backendProcess, existing.isRunning { return }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "exec \"\(pythonExec)\" \"\(script)\" --no-browser"]
-        process.currentDirectoryURL = URL(fileURLWithPath: scriptDir)
+        process.executableURL = URL(fileURLWithPath: launch.executable)
+        process.arguments = launch.arguments
+        process.currentDirectoryURL = URL(fileURLWithPath: launch.workingDirectory)
 
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -511,7 +559,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
         do {
             try process.run()
             self.backendProcess = process
-            print("Spawned local backend using \(pythonExec) (PID \(process.processIdentifier))")
+            print("Spawned local backend using \(launch.executable) (PID \(process.processIdentifier))")
         } catch {
             print("Failed to spawn local backend: \(error)")
         }
@@ -523,6 +571,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
     func resolveRoute(forceReload: Bool = false) {
         routeCheck += 1
         let check = routeCheck
+        if autoLocalFallback {
+            routeDirect = false
+            directFailures = 0
+            if forceReload {
+                reloadConnection()
+                updateUI()
+            }
+            return
+        }
         let connection = self.connection
         guard let probe = connection.directProbeURL else {
             let changed = routeDirect
@@ -558,7 +615,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
     }
 
     func reloadConnection() {
-        let connection = self.connection
+        let connection = self.activeConnection
         var request = URLRequest(url: connection.dashboardURL)
         request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         if let authorization = connection.authorizationHeader {
@@ -570,7 +627,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
 
     func connectWebSocket() {
         webSocketTask?.cancel(with: .goingAway, reason: nil)
-        guard let wsURL = connection.webSocketURL else { return }
+        guard let wsURL = activeConnection.webSocketURL else { return }
         let session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
         webSocketTask = session.webSocketTask(with: wsURL)
         webSocketTask?.resume()
@@ -612,17 +669,22 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
     }
 
     func pollStatus() {
-        let connection = self.connection
+        let connection = self.activeConnection
         guard let url = connection.apiURL("/api/status") else { return }
         var req = URLRequest(url: url)
-        req.timeoutInterval = 5 // a dead direct route must fail fast so the fallback kicks in
+        req.timeoutInterval = 5 // a dead direct/remote route must fail fast so the fallback kicks in
         if let authorization = connection.authorizationHeader {
             req.setValue(authorization, forHTTPHeaderField: "Authorization")
         }
-        // On the fallback route, check now and then whether the direct route is back.
-        if !routeDirect, connection.directProbeURL != nil,
+        // On the server URL, check now and then whether the direct route is back.
+        if self.connection.isRemote, !autoLocalFallback, !routeDirect, self.connection.directProbeURL != nil,
            Date().timeIntervalSince(lastDirectProbe) >= Self.directRetryInterval {
             resolveRoute()
+        }
+        // On automatic local fallback, check now and then whether the remote (or direct) is back.
+        if autoLocalFallback, self.connection.isRemote,
+           Date().timeIntervalSince(lastRemoteProbe) >= Self.remoteRetryInterval {
+            probeRemoteRecovery()
         }
         URLSession.shared.dataTask(with: req) { [weak self] data, _, error in
             guard let data = data, error == nil,
@@ -630,7 +692,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
                 DispatchQueue.main.async {
                     guard let self else { return }
                     // Two failed polls on the direct route: fall back to the server URL.
-                    if self.routeDirect, self.connection.effectiveURL == connection.effectiveURL {
+                    if self.routeDirect, !self.autoLocalFallback,
+                       self.activeConnection.effectiveURL == connection.effectiveURL {
                         self.directFailures += 1
                         if self.directFailures >= 2 {
                             self.routeCheck += 1 // drop any probe still in flight
@@ -639,6 +702,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
                             self.lastDirectProbe = Date()
                             self.reloadConnection()
                             self.updateUI()
+                            return
+                        }
+                    } else if self.connection.isRemote, !self.autoLocalFallback,
+                              self.activeConnection.effectiveURL == connection.effectiveURL {
+                        // Two failed polls on the remote server URL: fall back to the local daemon.
+                        self.remoteFailures += 1
+                        if self.remoteFailures >= 2 {
+                            self.fallBackToLocal(reason: "remote status failed")
                             return
                         }
                     }
@@ -651,11 +722,37 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
             }
             DispatchQueue.main.async {
                 self?.directFailures = 0
+                self?.remoteFailures = 0
                 self?.parseStateJSON(json)
                 if !(self?.hasLoadedDashboard ?? false) {
                     self?.hasLoadedDashboard = true
                     self?.reloadConnection()
                 }
+            }
+        }.resume()
+    }
+
+    /// While on local fallback, switch back to remote when its `/api/status` answers again.
+    func probeRemoteRecovery() {
+        guard autoLocalFallback, connection.isRemote,
+              let probe = connection.remoteRecoveryProbeURL else { return }
+        lastRemoteProbe = Date()
+        var request = URLRequest(url: probe)
+        request.timeoutInterval = 2.5
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        if let authorization = connection.authorizationHeader {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
+        let check = routeCheck
+        URLSession.shared.dataTask(with: request) { [weak self] _, response, error in
+            let reachable = error == nil && (response as? HTTPURLResponse)?.statusCode == 200
+            DispatchQueue.main.async {
+                guard let self, check == self.routeCheck, self.autoLocalFallback, self.connection.isRemote, reachable else { return }
+                print("Remote miner is back; leaving local fallback")
+                self.autoLocalFallback = false
+                self.remoteFailures = 0
+                self.resolveRoute(forceReload: true)
+                self.updateUI()
             }
         }.resume()
     }
@@ -667,7 +764,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
 
     // MARK: - Actions
     func sendPostRequest(endpoint: String, json: [String: Any]? = nil) {
-        let connection = self.connection
+        let connection = self.activeConnection
         guard let url = connection.apiURL(endpoint) else { return }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -886,7 +983,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
         displayPopup.selectItem(withTitle: menuBarStyle.title)
         container.addSubview(displayPopup)
 
-        let hint = NSTextField(wrappingLabelWithString: "Local uses http://127.0.0.1:23432. Remote uses the direct URL when it answers, else the server URL.")
+        let hint = NSTextField(wrappingLabelWithString: "Remote tries Direct, then the server URL, then the local daemon when both are offline. Local uses http://127.0.0.1:23432.")
         hint.frame = NSRect(x: 0, y: 8, width: 420, height: 32)
         hint.font = NSFont.systemFont(ofSize: 11)
         hint.textColor = NSColor.secondaryLabelColor
@@ -909,7 +1006,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, URLSessionWebSocketDelegate,
                 self.menuBarStyle = chosenStyle
             }
 
+            autoLocalFallback = false
+            remoteFailures = 0
             print("Updated settings: isRemote=\(isRemote), url=\(connection.serverURL), direct=\(connection.directURL), style=\(menuBarStyle)")
+            if !isRemote { checkOrStartLocalBackend() }
             resolveRoute(forceReload: true)
             updateUI()
         }

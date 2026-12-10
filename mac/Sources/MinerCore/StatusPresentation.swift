@@ -49,8 +49,8 @@ enum StatusPresentation {
         return "Twitch Drops Miner Enhanced — \(status.statusText)"
     }
 
-    static func windowTitle(status: MinerStatus, connection: ConnectionSettings) -> String {
-        "Twitch Drops Miner Enhanced — \(status.statusText) (\(connection.windowModeText))"
+    static func windowTitle(status: MinerStatus, connection: ConnectionSettings, localFallback: Bool = false) -> String {
+        "Twitch Drops Miner Enhanced — \(status.statusText) (\(connection.windowModeText(localFallback: localFallback)))"
     }
 
     /// "Status: …" row of the status item menu.

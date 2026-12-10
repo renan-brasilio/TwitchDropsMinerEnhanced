@@ -24,14 +24,31 @@ struct ConnectionSettings: Equatable {
         self.usingDirect = usingDirect
     }
 
-    /// The saved server URL, ignoring any direct route.
+    /// The saved server URL, ignoring any direct route. Local mode always uses the local daemon.
     var serverBaseURL: URL {
         let fallback = URL(string: ConnectionSettings.localServerURL)!
+        guard isRemote else { return fallback }
         let trimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
             return URL(string: trimmed) ?? fallback
         }
         return URL(string: "http://\(trimmed)") ?? fallback
+    }
+
+    /// The remote server kept while in local mode, so the app can switch back to it.
+    var savedRemoteURL: URL? {
+        guard let url = Self.validHTTPURL(serverURL), url.absoluteString != ConnectionSettings.localServerURL else { return nil }
+        return url
+    }
+
+    /// The same settings in the other mode, for the offline page's fallback buttons.
+    /// Returns nil when switching to remote without a saved remote server.
+    func switching(toRemote remote: Bool) -> ConnectionSettings? {
+        if remote && savedRemoteURL == nil { return nil }
+        var updated = self
+        updated.isRemote = remote
+        updated.usingDirect = false
+        return updated
     }
 
     /// The direct route to try first, when a remote miner has a valid one saved.
@@ -105,14 +122,36 @@ struct ConnectionSettings: Equatable {
     }
 
     /// Short connection label used in the window title.
+    /// Pass `localFallback: true` when remote settings are kept but the app temporarily uses the local daemon.
     var windowModeText: String {
+        windowModeText(localFallback: false)
+    }
+
+    func windowModeText(localFallback: Bool) -> String {
+        if localFallback {
+            return "Local [fallback]"
+        }
         guard isRemote else { return "Local" }
         let route = (usingDirect && directBaseURL != nil) ? "Direct" : "Remote"
         return "\(route) [\(effectiveURL.host ?? "VPS")]"
     }
 
+    /// Probe URL for the saved remote server (or its direct route), used while on local fallback.
+    var remoteRecoveryProbeURL: URL? {
+        let remote: ConnectionSettings
+        if isRemote {
+            remote = self
+        } else if let switched = switching(toRemote: true) {
+            remote = switched
+        } else {
+            return nil
+        }
+        return remote.directProbeURL
+            ?? URL(string: "\(remote.serverBaseURL.absoluteString)/api/status")
+    }
+
     /// Applies a `connection` request from the dashboard's Settings page.
-    /// Local always targets the local daemon. Remote needs an http(s) URL with a host.
+    /// Local always targets the local daemon and keeps the saved remote URL. Remote needs an http(s) URL with a host.
     /// An absent `apiKey` keeps the saved key; a string (even empty) replaces it.
     /// An absent `directURL` keeps the saved one; an empty string removes it.
     func applying(_ request: [String: Any]) -> Result<ConnectionSettings, ConnectionSettingsError> {
@@ -120,7 +159,7 @@ struct ConnectionSettings: Equatable {
             return .failure(.invalidMode)
         }
         let remote = mode == "remote"
-        var newURL = ConnectionSettings.localServerURL
+        var newURL = serverURL
         var newDirect = directURL
         if remote {
             let raw = (request["serverURL"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -152,10 +191,10 @@ struct ConnectionSettings: Equatable {
     static func fromConnectionDialog(remote: Bool, serverURL: String, apiKey: String, directURL: String = "") -> ConnectionSettings {
         let url = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let direct = validHTTPURL(directURL) != nil ? directURL : ""
-        // Local always means this Mac's daemon, whatever is left in the URL field.
+        // Local always means this Mac's daemon; the URL field is kept for switching back to remote.
         return ConnectionSettings(
             isRemote: remote,
-            serverURL: remote ? (url.isEmpty ? "http://vps:23432" : url) : localServerURL,
+            serverURL: url.isEmpty ? (remote ? "http://vps:23432" : localServerURL) : url,
             apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
             directURL: direct
         )

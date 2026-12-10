@@ -511,7 +511,7 @@ _NATIVE_BRIDGE_JS = """
         if (bridge.connectionError) { bridge.publish(bridge.connectionError); return; }
         const c = message.connection;
         bridge.state.connection.mode = c.mode;
-        bridge.state.connection.serverURL = c.mode === 'remote' ? c.serverURL : '';
+        if (c.mode === 'remote') bridge.state.connection.serverURL = c.serverURL;  // local keeps the saved remote URL
         if (typeof c.apiKey === 'string') bridge.apiKey = c.apiKey.trim();
         bridge.reconnected = true;  // the real app now reloads the page from the new miner
         return;

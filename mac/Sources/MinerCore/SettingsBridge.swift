@@ -4,6 +4,8 @@ import Foundation
 enum BridgeMessage {
     /// The offline page asks for the native connection dialog.
     case openConnectionSettings
+    /// The offline page switches to the other mode (`useMode`: "local" or "remote").
+    case switchMode(remote: Bool)
     /// The Settings page switches the miner connection.
     case connection([String: Any])
     /// The Settings page changes app preferences; absent or invalid values leave them unchanged.
@@ -16,13 +18,16 @@ enum BridgeMessage {
     }
 
     /// Decodes a script message, or returns nil when it must be ignored.
-    /// Only the offline recovery request is accepted from outside the miner's origin (that page is
+    /// Only the offline recovery requests are accepted from outside the miner's origin (that page is
     /// local HTML); everything else must come from the main frame of the configured miner.
     static func parse(name: String, isMainFrame: Bool, body: Any, frameURL: URL?,
                       connection: ConnectionSettings) -> BridgeMessage? {
         guard name == "settings", isMainFrame, let settings = body as? [String: Any] else { return nil }
         if settings["openConnectionSettings"] as? Bool == true {
             return .openConnectionSettings
+        }
+        if let mode = settings["useMode"] as? String, mode == "local" || mode == "remote" {
+            return .switchMode(remote: mode == "remote")
         }
         guard connection.isMinerOrigin(frameURL) else { return nil }
         if let request = settings["connection"] as? [String: Any] {
@@ -47,7 +52,8 @@ enum NativeSettingsPayload {
             "menuBarStyle": menuBarStyle.rawValue,
             "connection": [
                 "mode": connection.isRemote ? "remote" : "local",
-                "serverURL": connection.isRemote ? connection.serverBaseURL.absoluteString : "",
+                "serverURL": connection.isRemote ? connection.serverBaseURL.absoluteString
+                    : (connection.savedRemoteURL?.absoluteString ?? ""),
                 "hasApiKey": !connection.apiKey.isEmpty,
                 "directURL": connection.isRemote ? connection.directURL : "",
                 "usingDirect": connection.isRemote && connection.usingDirect && connection.directBaseURL != nil

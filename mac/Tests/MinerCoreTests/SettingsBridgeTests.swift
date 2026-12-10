@@ -21,6 +21,16 @@ struct BridgeMessageTests {
         }
     }
 
+    @Test("The offline page can switch to the other mode from any origin")
+    func offlineModeSwitch() {
+        guard case .switchMode(let toLocal)? = parse(["useMode": "local"], from: nil), !toLocal,
+              case .switchMode(let toRemote)? = parse(["useMode": "remote"], from: foreignPage), toRemote else {
+            Issue.record("useMode was ignored")
+            return
+        }
+        #expect(parse(["useMode": "cloud"], from: nil) == nil)
+    }
+
     @Test("A connection change from another origin is ignored")
     func foreignConnectionChangeIgnored() {
         #expect(parse(["connection": ["mode": "local"]], from: foreignPage) == nil)
@@ -92,7 +102,7 @@ struct NativeSettingsPayloadTests {
         #expect(Set(connection.keys) == ["mode", "serverURL", "hasApiKey", "directURL", "usingDirect"])
     }
 
-    @Test("Remote mode publishes the miner URL; local mode publishes no URL")
+    @Test("Remote mode publishes the miner URL; local mode publishes the saved remote URL")
     func connectionMode() throws {
         let remote = try #require(NativeSettingsPayload.make(keepRunningOnClose: true, menuBarStyle: .iconOnly, connection: miner, app: app)["connection"] as? [String: Any])
         #expect(remote["mode"] as? String == "remote")
@@ -101,7 +111,10 @@ struct NativeSettingsPayloadTests {
         let local = ConnectionSettings(isRemote: false, serverURL: "http://100.64.0.7:23432", apiKey: "")
         let localPayload = try #require(NativeSettingsPayload.make(keepRunningOnClose: false, menuBarStyle: .iconOnly, connection: local, app: app)["connection"] as? [String: Any])
         #expect(localPayload["mode"] as? String == "local")
-        #expect(localPayload["serverURL"] as? String == "")
+        #expect(localPayload["serverURL"] as? String == "http://100.64.0.7:23432")
+        let fresh = ConnectionSettings(isRemote: false, serverURL: nil, apiKey: nil)
+        let freshPayload = try #require(NativeSettingsPayload.make(keepRunningOnClose: false, menuBarStyle: .iconOnly, connection: fresh, app: app)["connection"] as? [String: Any])
+        #expect(freshPayload["serverURL"] as? String == "")
         #expect(localPayload["hasApiKey"] as? Bool == false)
     }
 

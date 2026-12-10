@@ -91,6 +91,8 @@ struct StatusTextTests {
                 == "Twitch Drops Miner Enhanced — Watching: streamer (Remote [127.0.0.1])")
         let local = ConnectionSettings(isRemote: false, serverURL: nil, apiKey: nil)
         #expect(StatusPresentation.windowTitle(status: idle(), connection: local) == "Twitch Drops Miner Enhanced — Paused by user (Local)")
+        #expect(StatusPresentation.windowTitle(status: idle(), connection: local, localFallback: true)
+                == "Twitch Drops Miner Enhanced — Paused by user (Local [fallback])")
     }
 }
 
